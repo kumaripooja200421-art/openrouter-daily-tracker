@@ -1,0 +1,208 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>OpenRouter Daily Model Tracker</title>
+  <script src="https://tailwindcss.com"></script>
+  <script src="https://jsdelivr.net"></script>
+  <script src="https://jsdelivr.net"></script>
+</head>
+<body class="bg-slate-950 text-slate-100 min-h-screen font-sans">
+  <div class="max-w-7xl mx-auto px-4 py-8">
+    <!-- Header -->
+    <div class="flex flex-col md:flex-row md:items-center md:justify-between gap-4 border-b border-slate-800 pb-6">
+      <div>
+        <h1 class="text-2xl md:text-3xl font-bold text-white">OpenRouter Daily Model Tracker</h1>
+        <p class="text-slate-400 text-sm mt-1">Automated daily snapshot of AI models, providers, context windows & pricing</p>
+      </div>
+      <div class="text-sm text-slate-400 bg-slate-900 border border-slate-800 px-4 py-2 rounded-lg">
+        Latest Snapshot: <span id="latestDate" class="text-emerald-400 font-semibold">Loading...</span>
+      </div>
+    </div>
+
+    <!-- KPI Cards -->
+    <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 my-6">
+      <div class="bg-slate-900 border border-slate-800 rounded-xl p-5">
+        <p class="text-xs uppercase tracking-wider text-slate-400">Total Models (Latest)</p>
+        <p id="kpiTotal" class="text-3xl font-bold text-white mt-2">—</p>
+      </div>
+      <div class="bg-slate-900 border border-slate-800 rounded-xl p-5">
+        <p class="text-xs uppercase tracking-wider text-slate-400">Free Models Available</p>
+        <p id="kpiFree" class="text-3xl font-bold text-emerald-400 mt-2">—</p>
+      </div>
+      <div class="bg-slate-900 border border-slate-800 rounded-xl p-5">
+        <p class="text-xs uppercase tracking-wider text-slate-400">Active Providers</p>
+        <p id="kpiProviders" class="text-3xl font-bold text-sky-400 mt-2">—</p>
+      </div>
+      <div class="bg-slate-900 border border-slate-800 rounded-xl p-5">
+        <p class="text-xs uppercase tracking-wider text-slate-400">Days Tracked</p>
+        <p id="kpiDays" class="text-3xl font-bold text-indigo-400 mt-2">—</p>
+      </div>
+    </div>
+
+    <!-- Charts -->
+    <div class="grid grid-cols-1 lg:grid-cols-2 gap-6 my-6">
+      <div class="bg-slate-900 border border-slate-800 rounded-xl p-5">
+        <h2 class="text-base font-semibold text-white mb-4">Model Count Growth Over Time</h2>
+        <canvas id="trendChart" height="140"></canvas>
+      </div>
+      <div class="bg-slate-900 border border-slate-800 rounded-xl p-5">
+        <h2 class="text-base font-semibold text-white mb-4">Top Providers (Latest Snapshot)</h2>
+        <canvas id="providerChart" height="140"></canvas>
+      </div>
+    </div>
+
+    <!-- Searchable Table -->
+    <div class="bg-slate-900 border border-slate-800 rounded-xl p-5 mt-6">
+      <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-4">
+        <h2 class="text-base font-semibold text-white">Latest Models Directory</h2>
+        <div class="flex gap-2">
+          <input id="searchInput" type="text" placeholder="Search model or provider..."
+            class="bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-sky-500 w-64" />
+          <label class="flex items-center gap-2 text-sm text-slate-300 bg-slate-950 border border-slate-700 px-3 py-2 rounded-lg cursor-pointer">
+            <input id="freeOnly" type="checkbox" class="accent-emerald-500" />
+            Free only
+          </label>
+        </div>
+      </div>
+
+      <div class="overflow-x-auto max-h-[480px]">
+        <table class="w-full text-left border-collapse text-sm">
+          <thead class="bg-slate-950 text-slate-400 sticky top-0">
+            <tr>
+              <th class="py-3 px-4">Model ID / Name</th>
+              <th class="py-3 px-4">Provider</th>
+              <th class="py-3 px-4">Context</th>
+              <th class="py-3 px-4">Prompt Price</th>
+              <th class="py-3 px-4">Completion Price</th>
+            </tr>
+          </thead>
+          <tbody id="tableBody" class="divide-y divide-slate-800"></tbody>
+        </table>
+      </div>
+      <p id="statusMsg" class="text-xs text-slate-400 mt-3"></p>
+    </div>
+  </div>
+
+  <script>
+    const CSV_PATH = './openrouter_models_history.csv';
+    let latestRows = [];
+
+    // Helper to safely match column names regardless of capitalization/underscores
+    function getCol(row, candidates) {
+      const keys = Object.keys(row);
+      for (const c of candidates) {
+        const found = keys.find(k => k.toLowerCase().trim() === c.toLowerCase());
+        if (found !== undefined && row[found] !== '') return row[found];
+      }
+      return '';
+    }
+
+    function isFreeModel(row) {
+      const id = String(getCol(row, ['id', 'model_id', 'model'])).toLowerCase();
+      const prompt = parseFloat(getCol(row, ['prompt_price', 'pricing_prompt', 'prompt', 'input_price']));
+      const comp = parseFloat(getCol(row, ['completion_price', 'pricing_completion', 'completion', 'output_price']));
+      return id.includes(':free') || (prompt === 0 && comp === 0);
+    }
+
+    function renderTable() {
+      const query = document.getElementById('searchInput').value.toLowerCase();
+      const freeOnly = document.getElementById('freeOnly').checked;
+      const tbody = document.getElementById('tableBody');
+
+      const filtered = latestRows.filter(row => {
+        const id = String(getCol(row, ['id', 'model_id', 'name', 'model']));
+        const provider = id.includes('/') ? id.split('/')[0] : getCol(row, ['provider', 'author']);
+        const matchesQuery = id.toLowerCase().includes(query) || String(provider).toLowerCase().includes(query);
+        const matchesFree = !freeOnly || isFreeModel(row);
+        return matchesQuery && matchesFree;
+      });
+
+      tbody.innerHTML = filtered.slice(0, 150).map(row => {
+        const id = getCol(row, ['id', 'model_id', 'name', 'model']) || 'N/A';
+        const name = getCol(row, ['name', 'model_name']) || id;
+        const provider = id.includes('/') ? id.split('/')[0] : (getCol(row, ['provider']) || 'other');
+        const ctx = getCol(row, ['context_length', 'context', 'max_context']) || '—';
+        const prompt = getCol(row, ['prompt_price', 'pricing_prompt', 'prompt', 'input_price']);
+        const comp = getCol(row, ['completion_price', 'pricing_completion', 'completion', 'output_price']);
+        const freeBadge = isFreeModel(row)
+          ? '<span class="ml-2 px-2 py-0.5 text-xs rounded bg-emerald-500/20 text-emerald-300">FREE</span>'
+          : '';
+
+        return `
+          <tr class="hover:bg-slate-800/50">
+            <td class="py-3 px-4 font-medium text-white">${name}${freeBadge}<div class="text-xs text-slate-400">${id}</div></td>
+            <td class="py-3 px-4 text-slate-300 capitalize">${provider}</td>
+            <td class="py-3 px-4 text-slate-300">${Number(ctx) ? Number(ctx).toLocaleString() : ctx}</td>
+            <td class="py-3 px-4 text-slate-300">${prompt !== '' ? prompt : '—'}</td>
+            <td class="py-3 px-4 text-slate-300">${comp !== '' ? comp : '—'}</td>
+          </tr>
+        `;
+      }).join('');
+
+      document.getElementById('statusMsg').textContent =
+        `Showing ${Math.min(filtered.length, 150)} of ${filtered.length} matching models.`;
+    }
+
+    Papa.parse(CSV_PATH, {
+      download: true,
+      header: true,
+      skipEmptyLines: true,
+      complete: function(results) {
+        const data = results.data;
+        if (!data || data.length === 0) {
+          document.getElementById('latestDate').textContent = 'No CSV rows found';
+          return;
+        }
+
+        // Group by snapshot date
+        const byDate = {};
+        data.forEach(row => {
+          const rawDate = String(getCol(row, ['date', 'timestamp', 'fetched_at', 'scraped_at', 'created_date']) || 'Latest').split(' ')[0].split('T')[0];
+          if (!byDate[rawDate]) byDate[rawDate] = [];
+          byDate[rawDate].push(row);
+        });
+
+        const dates = Object.keys(byDate).sort();
+        const latestDate = dates[dates.length - 1];
+        latestRows = byDate[latestDate];
+
+        // KPIs
+        const providers = new Set(latestRows.map(r => {
+          const id = String(getCol(r, ['id', 'model_id', 'model']));
+          return id.includes('/') ? id.split('/')[0] : 'other';
+        }));
+        const freeCount = latestRows.filter(isFreeModel).length;
+
+        document.getElementById('latestDate').textContent = latestDate;
+        document.getElementById('kpiTotal').textContent = latestRows.length.toLocaleString();
+        document.getElementById('kpiFree').textContent = freeCount.toLocaleString();
+        document.getElementById('kpiProviders').textContent = providers.size.toLocaleString();
+        document.getElementById('kpiDays').textContent = dates.length.toLocaleString();
+
+        // Trend Chart
+        new Chart(document.getElementById('trendChart'), {
+          type: 'line',
+          data: {
+            labels: dates,
+            datasets: [{
+              label: 'Total Models',
+              data: dates.map(d => byDate[d].length),
+              borderColor: '#38bdf8',
+              backgroundColor: 'rgba(56, 189, 248, 0.15)',
+              fill: true,
+              tension: 0.3
+            }]
+          },
+          options: { plugins: { legend: { display: false } }, scales: { x: { ticks: { color: '#94a3b8' } }, y: { ticks: { color: '#94a3b8' } } } }
+        });
+
+        // Provider Breakdown Chart
+        const providerCounts = {};
+        latestRows.forEach(r => {
+          const id = String(getCol(r, ['id', 'model_id', 'model']));
+          const p = id.includes('/') ? id.split('/')[0] : 'other';
+          providerCounts[p] = (providerCounts[p] || 0) + 1;
+        });
